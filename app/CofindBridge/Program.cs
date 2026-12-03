@@ -12,7 +12,6 @@ builder.Services
     .Validate(
         options => options.Collections.All(c =>
             !string.IsNullOrWhiteSpace(c.CollectionId) &&
-            !string.IsNullOrWhiteSpace(c.TreName) &&
             !string.IsNullOrWhiteSpace(c.Username) &&
             !string.IsNullOrWhiteSpace(c.Password) &&
             !string.IsNullOrWhiteSpace(c.TreName)),
