@@ -13,4 +13,6 @@ public sealed class TesOptions
     public int PollIntervalSeconds { get; set; } = 10;
 
     public int TimeoutSeconds { get; set; } = 480;
+
+    public int SubmissionExpiryMinutes { get; set; } = 10;
 }
