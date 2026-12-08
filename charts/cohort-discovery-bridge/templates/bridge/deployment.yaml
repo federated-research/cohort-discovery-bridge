@@ -1,0 +1,146 @@
+{{- if .Values.bridge.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "cohort-discovery-bridge.fullname" . }}-bridge
+  labels:
+    {{- include "cohort-discovery-bridge.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bridge
+  {{- if .Values.reloader.enabled }}
+  annotations:
+    reloader.stakater.com/auto: "true"
+  {{- end }}
+spec:
+  # One poller per collection set: a second replica would take the same jobs.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "cohort-discovery-bridge.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: bridge
+  template:
+    metadata:
+      labels:
+        {{- include "cohort-discovery-bridge.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: bridge
+    spec:
+      serviceAccountName: {{ include "cohort-discovery-bridge.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.trustClusterCa.enabled }}
+        - name: certs-overlay
+          configMap:
+            name: {{ .Values.trustClusterCa.configMapName }}
+            defaultMode: 420
+        {{- end }}
+      containers:
+        - name: bridge
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.bridge.image.repository }}:{{ .Values.bridge.image.tag | default .Values.global.tag }}"
+          imagePullPolicy: {{ .Values.bridge.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.bridge.containerPort }}
+              protocol: TCP
+          env:
+            - name: ASPNETCORE_ENVIRONMENT
+              value: {{ .Values.global.config.aspnetEnvironment | quote }}
+            - name: ASPNETCORE_HTTP_PORTS
+              value: {{ .Values.bridge.containerPort | quote }}
+            - name: ConnectionStrings__DefaultConnection
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bridge.secretName }}
+                  key: connectionString
+            - name: Bridge__CohortDiscoveryBaseUrl
+              value: {{ .Values.bridge.cohortDiscovery.baseUrl | quote }}
+            - name: Bridge__Project
+              value: {{ .Values.bridge.cohortDiscovery.project | quote }}
+            - name: Bridge__PollIntervalSeconds
+              value: {{ .Values.bridge.cohortDiscovery.pollIntervalSeconds | quote }}
+            {{- range $i, $c := .Values.bridge.cohortDiscovery.collections }}
+            - name: Bridge__Collections__{{ $i }}__CollectionId
+              value: {{ $c.collectionId | quote }}
+            - name: Bridge__Collections__{{ $i }}__TreName
+              value: {{ $c.treName | quote }}
+            - name: Bridge__Collections__{{ $i }}__Username
+              value: {{ $c.username | quote }}
+            - name: Bridge__Collections__{{ $i }}__Password
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.bridge.secretName }}
+                  key: collectionPassword{{ $i }}
+            {{- end }}
+            - name: Tes__BaseUrl
+              value: {{ .Values.bridge.tes.baseUrl | quote }}
+            - name: Tes__SubmitPath
+              value: {{ .Values.bridge.tes.submitPath | quote }}
+            - name: Tes__PollIntervalSeconds
+              value: {{ .Values.bridge.tes.pollIntervalSeconds | quote }}
+            - name: Tes__TimeoutSeconds
+              value: {{ .Values.bridge.tes.timeoutSeconds | quote }}
+            - name: Tes__SubmissionExpiryMinutes
+              value: {{ .Values.bridge.tes.submissionExpiryMinutes | quote }}
+            - name: Tes__Token
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bridge.secretName }}
+                  key: tesToken
+            - name: S3__ServiceUrl
+              value: {{ .Values.bridge.s3.serviceUrl | quote }}
+            - name: S3__Region
+              value: {{ .Values.bridge.s3.region | quote }}
+            - name: S3__UseSsl
+              value: {{ .Values.bridge.s3.useSsl | quote }}
+            - name: S3__ForcePathStyle
+              value: {{ .Values.bridge.s3.forcePathStyle | quote }}
+            - name: S3__AccessKey
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bridge.secretName }}
+                  key: s3AccessKey
+            - name: S3__SecretKey
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bridge.secretName }}
+                  key: s3SecretKey
+            - name: Hangfire__Username
+              value: {{ .Values.bridge.hangfire.username | quote }}
+            - name: Hangfire__Password
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.bridge.secretName }}
+                  key: hangfirePassword
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.trustClusterCa.enabled }}
+            - name: certs-overlay
+              mountPath: {{ .Values.trustClusterCa.mountPath }}
+              subPath: {{ .Values.trustClusterCa.key }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 30
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            timeoutSeconds: 3
+          resources:
+            {{- toYaml .Values.bridge.resources | nindent 12 }}
+{{- end }}

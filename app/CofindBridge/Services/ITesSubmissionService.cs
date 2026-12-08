@@ -17,7 +17,7 @@ public interface ITesSubmissionService
         string treName,
         CancellationToken cancellationToken);
 
-    Task<JsonDocument> WaitForCompletionAsync(
+    Task<TesSubmissionStatusResult> GetSubmissionStatusAsync(
         int childSubmissionId,
         CancellationToken cancellationToken);
 
@@ -30,4 +30,18 @@ public interface ITesSubmissionService
         int parentSubmissionId,
         string treName,
         CancellationToken cancellationToken);
+}
+
+public enum TesSubmissionState
+{
+    Pending,
+    Completed,
+    Failed
+}
+
+public class TesSubmissionStatusResult
+{
+    public required TesSubmissionState State { get; init; }   
+    public string? OutputBucket { get; init; }
+    public string? ErrorMessage { get; init; }
 }

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cohort-discovery-bridge-stack
+description: The Cohort Discovery Bridge with its PostgreSQL database, Secrets from Vault and NetworkPolicies
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

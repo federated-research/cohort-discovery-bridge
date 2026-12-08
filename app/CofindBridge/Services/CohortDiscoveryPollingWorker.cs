@@ -1,5 +1,6 @@
-using System.Text.Json;
 using CofindBridge.Configuration;
+using CofindBridge.Models;
+using CofindBridge.Repositories.DbContexts;
 using Hutch.Rackit.TaskApi.Models;
 using Microsoft.Extensions.Options;
 
@@ -9,19 +10,25 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
 {
     private readonly ICohortDiscoveryClient _client;
     private readonly BridgeOptions _options;
+    private readonly TesOptions _tesOptions;
     private readonly ILogger<CohortDiscoveryPollingWorker> _logger;
     private readonly ITesSubmissionService _tesSubmissionService;
+    private readonly IServiceScopeFactory _scopeFactory;
 
     public CohortDiscoveryPollingWorker(
         ICohortDiscoveryClient client,
         IOptions<BridgeOptions> options,
+        IOptions<TesOptions> tesOptions,
         ILogger<CohortDiscoveryPollingWorker> logger,
-        ITesSubmissionService tesSubmissionService)
+        ITesSubmissionService tesSubmissionService,
+        IServiceScopeFactory scopeFactory)
     {
         _client = client;
         _options = options.Value;
+        _tesOptions = tesOptions.Value;
         _logger = logger;
         _tesSubmissionService = tesSubmissionService;
+        _scopeFactory = scopeFactory;
     }
 
     protected override async Task ExecuteAsync(
@@ -138,69 +145,17 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
             collection.TreName,
             cancellationToken);
 
-        // Wait for the submission to complete.
-        using var submission = await _tesSubmissionService.WaitForCompletionAsync(
-            childSubmissionId,
-            cancellationToken);
-
-        // Get the output bucket from the submission summary.
-        var outputBucket = submission.RootElement
-            .GetProperty("project")
-            .GetProperty("outputBucket")
-            .GetString();
-
-        if (string.IsNullOrWhiteSpace(outputBucket))
-        {
-            throw new InvalidOperationException(
-                $"No output bucket found for TES submission {childSubmissionId}.");
-        }
-
-        _logger.LogInformation(
-            "Downloading results for TES submission {TaskId} from bucket {Bucket}",
-            childSubmissionId,
-            outputBucket);
-
-        // Download output.json from S3 bucket.
-        using var output = await _tesSubmissionService.DownloadResultsFromS3Async(
-            childSubmissionId.ToString(),
-            outputBucket,
-            cancellationToken);
-
-        // Extract the query result from output.json.
-        if (!output.RootElement.TryGetProperty("queryResult", out var queryResult))
-        {
-            throw new InvalidOperationException(
-                $"TES output for submission {childSubmissionId} does not contain queryResult.");
-        }
-
-        var result = JsonSerializer.Deserialize<QueryResult>(
-                         queryResult.GetRawText(),
-                         new JsonSerializerOptions(JsonSerializerDefaults.Web))
-                     ?? throw new InvalidOperationException(
-                         $"Could not deserialize queryResult for TES submission {childSubmissionId}.");
-
-        // Create the result for the upstream job.
-        var jobResult = new JobResult
-        {
-            Status = "ok",
-            ProtocolVersion = job.ProtocolVersion,
-            CollectionId = collection.CollectionId,
-            Uuid = job.Uuid,
-            Results = result
-        };
-
-        // Submit the result back to the upstream API.
-        await _client.SubmitResultAsync(
+        // Persist the in-flight submission so a restart can resume polling it;
+        // the scheduled TesSubmissionPollingJob takes it from here.
+        await PersistInFlightSubmissionAsync(
             job.Uuid,
             collection.CollectionId,
+            job.ProtocolVersion,
+            JobSubmissionType.Availability,
             ".a",
-            jobResult,
+            tesTaskId,
+            childSubmissionId,
             cancellationToken);
-
-        _logger.LogInformation(
-            "Successfully submitted result for availability job {Uuid} to collection {CollectionId}",
-            job.Uuid,
-            collection.CollectionId);
     }
 
     private async Task ProcessDistributionJobAsync(
@@ -224,78 +179,56 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
             collection.TreName,
             cancellationToken);
 
-        using var submission = await _tesSubmissionService.WaitForCompletionAsync(
-            childSubmissionId,
-            cancellationToken);
-
-        var outputBucket = submission.RootElement
-            .GetProperty("project")
-            .GetProperty("outputBucket")
-            .GetString();
-
-        if (string.IsNullOrWhiteSpace(outputBucket))
-        {
-            throw new InvalidOperationException(
-                $"No output bucket found for TES submission {childSubmissionId}.");
-        }
-
-        using var output = await _tesSubmissionService.DownloadResultsFromS3Async(
-            childSubmissionId.ToString(),
-            outputBucket,
-            cancellationToken);
-
-        var outputResult = ParseDistributionOutput(output, childSubmissionId);
-
-        var jobResult = new JobResult
-        {
-            Status = outputResult.Status,
-            CollectionId = collection.CollectionId,
-            Uuid = job.Uuid,
-            Results = outputResult.Results,
-            Message = outputResult.Message
-        };
-
-        await _client.SubmitResultAsync(
+        
+        await PersistInFlightSubmissionAsync(
             job.Uuid,
             collection.CollectionId,
+            string.Empty,
+            JobSubmissionType.Distribution,
             ".b",
-            jobResult,
+            tesTaskId,
+            childSubmissionId,
             cancellationToken);
-
-        _logger.LogInformation(
-            "Successfully submitted result for distribution job {Uuid} to collection {CollectionId}",
-            job.Uuid,
-            collection.CollectionId);
     }
 
-    private static JobResult ParseDistributionOutput(
-        JsonDocument output,
-        int childSubmissionId)
+    private async Task PersistInFlightSubmissionAsync(
+        string jobUuid,
+        string collectionId,
+        string protocolVersion,
+        JobSubmissionType jobType,
+        string queueSuffix,
+        string tesTaskId,
+        int childSubmissionId,
+        CancellationToken cancellationToken)
     {
-        if (!output.RootElement.TryGetProperty("queryResult", out _))
-        {
-            throw new InvalidOperationException(
-                $"TES output for submission {childSubmissionId} does not contain queryResult.");
-        }
+        var now = DateTime.UtcNow;
 
-        var outputResult = JsonSerializer.Deserialize<JobResult>(
-                               output.RootElement.GetRawText(),
-                               new JsonSerializerOptions(JsonSerializerDefaults.Web))
-                           ?? throw new InvalidOperationException(
-                               $"Could not deserialize distribution output for TES submission {childSubmissionId}.");
-
-        foreach (var file in outputResult.Results.Files)
+        using (var scope = _scopeFactory.CreateScope())
         {
-            if (string.IsNullOrWhiteSpace(file.FileData))
+            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+
+            db.JobSubmissions.Add(new JobSubmission
             {
-                throw new InvalidOperationException(
-                    $"Distribution output for TES submission {childSubmissionId} " +
-                    $"contains an empty file named '{file.FileName}'.");
-            }
+                JobUuid = jobUuid,
+                CollectionId = collectionId,
+                ProtocolVersion = protocolVersion,
+                JobType = jobType,
+                QueueSuffix = queueSuffix,
+                TesTaskId = tesTaskId,
+                TesSubmissionId = childSubmissionId,
+                Status = JobSubmissionStatus.Submitted,
+                SubmittedAt = now,
+                ExpiresAt = now.AddMinutes(_tesOptions.SubmissionExpiryMinutes)
+            });
 
-            file.WithData(file.FileData);
+            await db.SaveChangesAsync(cancellationToken);
         }
 
-        return outputResult;
+        _logger.LogInformation(
+            "Persisted in-flight TES submission {ChildSubmissionId} for {JobType} job {Uuid}; " +
+            "polling will resume via the scheduled Hangfire job.",
+            childSubmissionId,
+            jobType,
+            jobUuid);
     }
 }

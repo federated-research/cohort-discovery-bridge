@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cohort-discovery-bridge
+description: The Cohort Discovery Bridge, which runs Cohort Discovery jobs through 5S-TES
+type: application
+version: 1.0.0
+appVersion: "1.0.0"

@@ -1,0 +1,56 @@
+{{- if .Values.bridge.enabled }}
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: cohort-discovery-bridge
+  namespace: {{ .Values.global.namespace }}
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+  annotations:
+    argocd.argoproj.io/sync-wave: "5"
+spec:
+  project: {{ .Values.global.argoProject }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ .Values.global.namespace }}
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ApplyOutOfSyncOnly=true
+    retry:
+      limit: 5
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 10m0s
+  source:
+    repoURL: harbor.federated-analytics.ac.uk/5s-tes/chart
+    chart: cohort-discovery-bridge
+    targetRevision: {{ .Values.bridge.chartVersion | quote }}
+    helm:
+      valuesObject:
+        {{- with .Values.bridge.imagePullSecrets }}
+        imagePullSecrets:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+        global:
+          tag: {{ .Values.bridge.imageVersion | quote }}
+          config:
+            aspnetEnvironment: Production
+        trustClusterCa:
+          {{- toYaml .Values.global.trustClusterCa | nindent 10 }}
+        bridge:
+          resources:
+            {{- toYaml .Values.bridge.resources | nindent 12 }}
+          cohortDiscovery:
+            {{- toYaml .Values.bridge.cohortDiscovery | nindent 12 }}
+          tes:
+            {{- toYaml .Values.bridge.tes | nindent 12 }}
+          s3:
+            {{- toYaml .Values.bridge.s3 | nindent 12 }}
+          hangfire:
+            {{- toYaml .Values.bridge.hangfire | nindent 12 }}
+{{- end }}

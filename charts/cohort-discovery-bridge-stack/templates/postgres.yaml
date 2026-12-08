@@ -1,0 +1,87 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: postgres
+  namespace: {{ .Values.global.namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  instances: {{ .Values.postgres.instances }}
+  imageName: ghcr.io/cloudnative-pg/postgresql:{{ .Values.postgres.imageTag }}
+  bootstrap:
+    initdb:
+      database: cofind_bridge
+      owner: cofind_bridge
+      secret:
+        name: cofind-bridge-postgres-secret
+  storage:
+    size: {{ .Values.postgres.storageSize }}
+    storageClass: {{ .Values.global.storageClass }}
+  resources:
+    {{- toYaml .Values.postgres.resources | nindent 4 }}
+  {{- if .Values.postgres.backups.enabled }}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: postgres-store
+  {{- end }}
+{{- if .Values.global.monitoring.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: postgres-pm
+  namespace: {{ .Values.global.namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "4"
+spec:
+  selector:
+    matchLabels:
+      cnpg.io/cluster: postgres
+  podMetricsEndpoints:
+    - port: metrics
+{{- end }}
+{{- if .Values.postgres.backups.enabled }}
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: postgres-store
+  namespace: {{ .Values.global.namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  retentionPolicy: {{ .Values.postgres.backups.retention | quote }}
+  configuration:
+    destinationPath: {{ .Values.postgres.backups.destinationPath }}
+    endpointURL: {{ .Values.postgres.backups.endpointURL }}
+    endpointCA:
+      name: {{ .Values.postgres.backups.endpointCASecret }}
+      key: ca.crt
+    s3Credentials:
+      accessKeyId:
+        name: cofind-bridge-postgres-secret
+        key: backupAccessKey
+      secretAccessKey:
+        name: cofind-bridge-postgres-secret
+        key: backupSecretKey
+    wal:
+      compression: gzip
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: postgres-backup
+  namespace: {{ .Values.global.namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  schedule: {{ .Values.postgres.backups.schedule | quote }}
+  backupOwnerReference: self
+  cluster:
+    name: postgres
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+{{- end }}

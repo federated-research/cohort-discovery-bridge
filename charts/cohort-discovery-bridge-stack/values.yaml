@@ -1,0 +1,96 @@
+global:
+  argoProject: cohort-discovery-bridge
+  namespace: serp-AAAA-cohort-discovery-bridge
+  storageClass: ceph-block
+  trustClusterCa:
+    enabled: true
+    configMapName: overlay-castore
+    key: ca-certificates.crt
+    mountPath: /etc/ssl/certs/ca-certificates.crt
+  monitoring:
+    enabled: true
+
+secrets:
+  provider: vault
+
+vault:
+  role: AAAA_TENANT
+  secretPath: kvv2/data/prod/AAAA_TENANT/cohort-discovery-bridge
+  authPath: kubernetes
+  serviceAccount: default
+
+bridge:
+  enabled: true
+  # renovate: datasource=helm-oci depName=5s-tes/chart/cohort-discovery-bridge registryUrl=https://harbor.federated-analytics.ac.uk
+  chartVersion: "1.0.0"
+  # renovate: datasource=docker depName=5s-tes/cohort-discovery-bridge registryUrl=https://harbor.federated-analytics.ac.uk
+  imageVersion: "1.0.0"
+  imagePullSecrets: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      memory: 384Mi
+  cohortDiscovery:
+    baseUrl: https://cohort-discovery.example.ac.uk/link_connector_api
+    project: AAAA_PROJECT
+    pollIntervalSeconds: 10
+    collections:
+      - collectionId: AAAA_COLLECTION_ID
+        treName: AAAA_TRE_NAME
+        username: AAAA_USERNAME
+  tes:
+    baseUrl: https://submission-api.example.ac.uk
+    submitPath: /v1/tasks
+    pollIntervalSeconds: 20
+    timeoutSeconds: 480
+    submissionExpiryMinutes: 10
+  s3:
+    serviceUrl: https://s3.example.ac.uk
+    region: us-east-1
+    useSsl: true
+    forcePathStyle: true
+  hangfire:
+    username: admin
+
+postgres:
+  instances: 1
+  # renovate: datasource=docker depName=cloudnative-pg/postgresql registryUrl=https://ghcr.io
+  imageTag: "16.15"
+  storageSize: 2Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 512Mi
+  backups:
+    enabled: true
+    destinationPath: s3://AAAA_BUCKET/cohort-discovery-bridge
+    endpointURL: AAAA_S3_ENDPOINT
+    endpointCASecret: AAAA_CA_SECRET
+    retention: 30d
+    schedule: "0 0 2 * * *"
+    vault:
+      path: AAAA_EXISTING_BACKUP_CREDENTIAL_PATH
+      accessKeyField: access_key
+      secretKeyField: secret_key
+
+networkPolicy:
+  enabled: true
+  dnsIPs:
+    - 10.54.0.10/32
+    - 169.254.20.10/32
+  apiServerIPs:
+    - 172.21.134.1/32
+    - 172.21.134.2/32
+    - 172.21.136.1/32
+    - 172.21.136.2/32
+    - 172.21.138.1/32
+  prometheusNamespace: hiru-mgmt-monitoring
+  cnpgOperatorNamespace: cnpg-system
+  backupStoreNamespace: rook-ceph
+  bridgeEgress: []
+  extraIngress: []
+  extraEgress: []

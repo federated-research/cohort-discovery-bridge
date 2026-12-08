@@ -1,0 +1,74 @@
+nameOverride: ""
+fullnameOverride: "cofind"
+
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  annotations: {}
+  name: ""
+
+podSecurityContext: {}
+
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  runAsNonRoot: true
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+
+trustClusterCa:
+  enabled: true
+  configMapName: overlay-castore
+  key: ca-certificates.crt
+  mountPath: /etc/ssl/certs/ca-certificates.crt
+
+reloader:
+  enabled: true
+
+global:
+  # renovate: datasource=docker depName=5s-tes/cohort-discovery-bridge registryUrl=https://harbor.federated-analytics.ac.uk
+  tag: "1.0.0"
+  config:
+    aspnetEnvironment: Development
+
+bridge:
+  enabled: true
+  image:
+    repository: harbor.federated-analytics.ac.uk/5s-tes/cohort-discovery-bridge
+    tag: ""
+    pullPolicy: IfNotPresent
+  containerPort: 8080
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      memory: 384Mi
+  service:
+    type: ClusterIP
+  secretName: cofind-bridge-secret
+  cohortDiscovery:
+    baseUrl: http://relay/link_connector_api
+    project: Testing
+    pollIntervalSeconds: 10
+    collections:
+      - collectionId: 93258ae6-472f-45d2-8cf9-8b64cbeb03c8
+        treName: DEMO
+        username: DEMO
+  tes:
+    baseUrl: http://submission-api
+    submitPath: /v1/tasks
+    pollIntervalSeconds: 20
+    timeoutSeconds: 480
+    submissionExpiryMinutes: 10
+  s3:
+    serviceUrl: http://rustfs-svc:9000
+    region: us-east-1
+    useSsl: false
+    forcePathStyle: true
+  hangfire:
+    username: admin

@@ -1,0 +1,19 @@
+{{- if .Values.bridge.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "cohort-discovery-bridge.fullname" . }}-bridge
+  labels:
+    {{- include "cohort-discovery-bridge.labels" . | nindent 4 }}
+    app.kubernetes.io/component: bridge
+spec:
+  type: {{ .Values.bridge.service.type }}
+  ports:
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "cohort-discovery-bridge.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: bridge
+{{- end }}
