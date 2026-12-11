@@ -1,12 +1,7 @@
 using CofindBridge.Configuration;
 using CofindBridge.Repositories.DbContexts;
 using CofindBridge.Services;
-using Hangfire;
-using Hangfire.Dashboard;
-using Hangfire.Dashboard.BasicAuthorization;
-using Hangfire.PostgreSql;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -53,46 +48,12 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
     options.UseNpgsql(connectionString));
 
-builder.Services.AddHangfire(config => config
-    .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
-    .UseSimpleAssemblyNameTypeSerializer()
-    .UseRecommendedSerializerSettings()
-    .UsePostgreSqlStorage(options => options.UseNpgsqlConnection(connectionString)));
-builder.Services.AddHangfireServer();
-builder.Services.AddScoped<ITesSubmissionPollingJob, TesSubmissionPollingJob>();
-
 var app = builder.Build();
 
 using (var scope = app.Services.CreateScope())
 {
     scope.ServiceProvider.GetRequiredService<ApplicationDbContext>().Database.Migrate();
 }
-
-var tesPollIntervalSeconds = Math.Max(1,app.Services.GetRequiredService<IOptions<TesOptions>>().Value.PollIntervalSeconds);
-
-app.Services.GetRequiredService<IRecurringJobManager>().AddOrUpdate<ITesSubmissionPollingJob>("poll-tes-submissions",
-    job => job.PollInFlightSubmissionsAsync(CancellationToken.None),$"*/{tesPollIntervalSeconds} * * * * *");
-
-app.UseHangfireDashboard("/hangfire", new DashboardOptions
-{
-    Authorization = new[]
-    {
-        new BasicAuthAuthorizationFilter(new BasicAuthAuthorizationFilterOptions
-        {
-            RequireSsl = false,
-            SslRedirect = false,
-            LoginCaseSensitive = true,
-            Users = new[]
-            {
-                new BasicAuthAuthorizationUser
-                {
-                    Login = builder.Configuration["Hangfire:Username"],
-                    PasswordClear = builder.Configuration["Hangfire:Password"]
-                }
-            }
-        })
-    }
-});
 
 app.MapGet("/", () => Results.Ok(new
 {
