@@ -17,13 +17,17 @@ public class JobSubmission
 
     public string QueueSuffix { get; set; } = string.Empty;
 
-    public string TesTaskId { get; set; } = string.Empty;
+    // Serialized AvailabilityJob/CollectionAnalysisJob; needed to retry TES
+    // submission on resume, since CDT will never hand the job out again.
+    public string? JobPayload { get; set; }
 
-    public int TesSubmissionId { get; set; }
+    public string? TesTaskId { get; set; }
+
+    public int? TesSubmissionId { get; set; }
 
     public JobSubmissionStatus Status { get; set; }
 
-    public DateTime SubmittedAt { get; set; }
+    public DateTime CreatedAt { get; set; }
 
     public DateTime ExpiresAt { get; set; }
 
@@ -40,7 +44,9 @@ public enum JobSubmissionStatus
     Polling = 1,
     Completed = 2,
     Failed = 3,
-    Expired = 4
+    Expired = 4,
+    Fetched = 5,
+    TesTaskSubmitted = 6
 }
 
 public enum JobSubmissionType

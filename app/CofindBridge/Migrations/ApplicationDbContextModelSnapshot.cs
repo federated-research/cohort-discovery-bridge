@@ -37,11 +37,17 @@ namespace CofindBridge.Migrations
                     b.Property<DateTime?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("ErrorMessage")
                         .HasColumnType("text");
 
                     b.Property<DateTime>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("JobPayload")
+                        .HasColumnType("text");
 
                     b.Property<int>("JobType")
                         .HasColumnType("integer");
@@ -64,14 +70,10 @@ namespace CofindBridge.Migrations
                     b.Property<int>("Status")
                         .HasColumnType("integer");
 
-                    b.Property<DateTime>("SubmittedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<int>("TesSubmissionId")
+                    b.Property<int?>("TesSubmissionId")
                         .HasColumnType("integer");
 
                     b.Property<string>("TesTaskId")
-                        .IsRequired()
                         .HasColumnType("text");
 
                     b.HasKey("Id");

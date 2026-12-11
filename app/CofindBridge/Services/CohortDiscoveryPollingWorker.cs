@@ -88,7 +88,7 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
                         stoppingToken);
                 }
 
-                await PollInFlightSubmissionsAsync(collection.CollectionId, stoppingToken);
+                await PollInFlightSubmissionsAsync(collection, stoppingToken);
             }
             catch (OperationCanceledException)
                 when (stoppingToken.IsCancellationRequested)
@@ -132,34 +132,20 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
             job.Uuid,
             collection.CollectionId);
 
-        // Submit the availability job to 5STES.
-        var tesTaskId = await _tesSubmissionService.SubmitAvailabilityTaskAsync(
-            job,
-            _options.Project,
-            collection.TreName,
-            cancellationToken);
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
-        _logger.LogInformation(
-            "Availability job {Uuid} submitted to 5STES as submission {SubmissionId}",
-            job.Uuid,
-            tesTaskId);
-        // Get the child submission ID
-        var childSubmissionId = await _tesSubmissionService.GetChildSubmissionIdAsync(
-            int.Parse(tesTaskId),
-            collection.TreName,
-            cancellationToken);
-
-        // Persist the in-flight submission so a restart can resume polling it;
-        // the scheduled TesSubmissionPollingJob takes it from here.
-        await PersistInFlightSubmissionAsync(
+        var submission = await PersistFetchedJobAsync(
+            db,
             job.Uuid,
             collection.CollectionId,
             job.ProtocolVersion,
             JobSubmissionType.Availability,
             ".a",
-            tesTaskId,
-            childSubmissionId,
+            JsonSerializer.Serialize(job),
             cancellationToken);
+
+        await AdvanceFetchedSubmissionAsync(collection, submission, db, cancellationToken);
     }
 
     private async Task ProcessDistributionJobAsync(
@@ -172,79 +158,106 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
             job.Uuid,
             collection.CollectionId);
 
-        var tesTaskId = await _tesSubmissionService.SubmitDistributionTaskAsync(
-            job,
-            _options.Project,
-            collection.TreName,
-            cancellationToken);
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
-        var childSubmissionId = await _tesSubmissionService.GetChildSubmissionIdAsync(
-            int.Parse(tesTaskId),
-            collection.TreName,
-            cancellationToken);
-
-        
-        await PersistInFlightSubmissionAsync(
+        var submission = await PersistFetchedJobAsync(
+            db,
             job.Uuid,
             collection.CollectionId,
             string.Empty,
             JobSubmissionType.Distribution,
             ".b",
-            tesTaskId,
-            childSubmissionId,
+            JsonSerializer.Serialize(job),
             cancellationToken);
+
+        await AdvanceFetchedSubmissionAsync(collection, submission, db, cancellationToken);
     }
 
-    private async Task PersistInFlightSubmissionAsync(
+    private async Task<JobSubmission> PersistFetchedJobAsync(
+        ApplicationDbContext db,
         string jobUuid,
         string collectionId,
         string protocolVersion,
         JobSubmissionType jobType,
         string queueSuffix,
-        string tesTaskId,
-        int childSubmissionId,
+        string jobPayload,
         CancellationToken cancellationToken)
     {
         var now = DateTime.UtcNow;
 
-        using (var scope = _scopeFactory.CreateScope())
+        var submission = new JobSubmission
         {
-            var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
+            JobUuid = jobUuid,
+            CollectionId = collectionId,
+            ProtocolVersion = protocolVersion,
+            JobType = jobType,
+            QueueSuffix = queueSuffix,
+            JobPayload = jobPayload,
+            Status = JobSubmissionStatus.Fetched,
+            CreatedAt = now,
+            ExpiresAt = now.AddMinutes(_tesOptions.SubmissionExpiryMinutes)
+        };
 
-            db.JobSubmissions.Add(new JobSubmission
+        db.JobSubmissions.Add(submission);
+        await db.SaveChangesAsync(cancellationToken);
+
+        _logger.LogInformation("Persisted job {Uuid} fetched from CDT for collection {CollectionId}; " +
+            "will resume TES submission from here if the Bridge restarts before it completes.",jobUuid, collectionId);
+
+        return submission;
+    }
+
+    private async Task AdvanceFetchedSubmissionAsync(BridgeCollectionOptions collection,JobSubmission submission,ApplicationDbContext db,CancellationToken cancellationToken)
+    {
+        var tesTaskId = submission.TesTaskId;
+        if (tesTaskId is null)
+        {
+            tesTaskId = submission.JobType switch
             {
-                JobUuid = jobUuid,
-                CollectionId = collectionId,
-                ProtocolVersion = protocolVersion,
-                JobType = jobType,
-                QueueSuffix = queueSuffix,
-                TesTaskId = tesTaskId,
-                TesSubmissionId = childSubmissionId,
-                Status = JobSubmissionStatus.Submitted,
-                SubmittedAt = now,
-                ExpiresAt = now.AddMinutes(_tesOptions.SubmissionExpiryMinutes)
-            });
+                JobSubmissionType.Availability => await _tesSubmissionService.SubmitAvailabilityTaskAsync(
+                    JsonSerializer.Deserialize<AvailabilityJob>(submission.JobPayload!)!,_options.Project,
+                    collection.TreName, cancellationToken),
+                JobSubmissionType.Distribution => await _tesSubmissionService.SubmitDistributionTaskAsync(
+                    JsonSerializer.Deserialize<CollectionAnalysisJob>(submission.JobPayload!)!,
+                    _options.Project, collection.TreName, cancellationToken),
+                _ => throw new InvalidOperationException($"Unsupported job type {submission.JobType} for job {submission.JobUuid}.")
+            };
 
+            _logger.LogInformation("Job {Uuid} submitted to 5STES as submission {TesTaskId}", submission.JobUuid,tesTaskId);
+
+            submission.TesTaskId = tesTaskId;
+            submission.Status = JobSubmissionStatus.TesTaskSubmitted;
             await db.SaveChangesAsync(cancellationToken);
         }
+
+        var childSubmissionId = await _tesSubmissionService.GetChildSubmissionIdAsync(int.Parse(tesTaskId),
+            collection.TreName, cancellationToken);
+
+        submission.TesSubmissionId = childSubmissionId;
+        submission.Status = JobSubmissionStatus.Submitted;
+        await db.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
             "Persisted in-flight TES submission {ChildSubmissionId} for {JobType} job {Uuid}; " +
             "the collection's polling loop will resume checking on it.",
             childSubmissionId,
-            jobType,
-            jobUuid);
+            submission.JobType,
+            submission.JobUuid);
     }
 
-    private async Task PollInFlightSubmissionsAsync(string collectionId, CancellationToken cancellationToken)
+    private async Task PollInFlightSubmissionsAsync(BridgeCollectionOptions collection, CancellationToken cancellationToken)
     {
         using var scope = _scopeFactory.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
 
         var now = DateTime.UtcNow;
 
-        var inFlight = await db.JobSubmissions.Where(j => j.CollectionId == collectionId)
-            .Where(j => j.Status == JobSubmissionStatus.Submitted || j.Status == JobSubmissionStatus.Polling)
+        var inFlight = await db.JobSubmissions.Where(j => j.CollectionId == collection.CollectionId)
+            .Where(j => j.Status == JobSubmissionStatus.Fetched
+                     || j.Status == JobSubmissionStatus.TesTaskSubmitted
+                     || j.Status == JobSubmissionStatus.Submitted
+                     || j.Status == JobSubmissionStatus.Polling)
             .ToListAsync(cancellationToken);
 
         foreach (var submission in inFlight)
@@ -252,7 +265,7 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
             if (now >= submission.ExpiresAt)
             {
                 _logger.LogWarning("TES submission {TesSubmissionId} for {JobType} job {JobUuid} expired " +
-                    "(submitted {SubmittedAt:O}); no longer polling.",submission.TesSubmissionId, submission.JobType, submission.JobUuid, submission.SubmittedAt);
+                    "(created {CreatedAt:O}); no longer polling.",submission.TesSubmissionId, submission.JobType, submission.JobUuid, submission.CreatedAt);
 
                 submission.Status = JobSubmissionStatus.Expired;
                 await db.SaveChangesAsync(cancellationToken);
@@ -261,7 +274,17 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
 
             try
             {
-                await PollOneSubmissionAsync(db, submission, cancellationToken);
+                switch (submission.Status)
+                {
+                    case JobSubmissionStatus.Fetched:
+                    case JobSubmissionStatus.TesTaskSubmitted:
+                        await AdvanceFetchedSubmissionAsync(collection, submission, db, cancellationToken);
+                        break;
+
+                    default:
+                        await PollOneSubmissionAsync(db, submission, cancellationToken);
+                        break;
+                }
             }
             catch (Exception ex)
             {
@@ -273,7 +296,8 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
 
     private async Task PollOneSubmissionAsync(ApplicationDbContext db,JobSubmission submission,CancellationToken cancellationToken)
     {
-        var status = await _tesSubmissionService.GetSubmissionStatusAsync(submission.TesSubmissionId,cancellationToken);
+        var tesSubmissionId = submission.TesSubmissionId!.Value;
+        var status = await _tesSubmissionService.GetSubmissionStatusAsync(tesSubmissionId,cancellationToken);
 
         submission.LastPolledAt = DateTime.UtcNow;
 
@@ -301,7 +325,7 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
         _logger.LogInformation("Downloading results for TES submission {TesSubmissionId} from bucket {Bucket}",
             submission.TesSubmissionId, status.OutputBucket);
 
-        using var output = await _tesSubmissionService.DownloadResultsFromS3Async(submission.TesSubmissionId.ToString(),
+        using var output = await _tesSubmissionService.DownloadResultsFromS3Async(submission.TesSubmissionId!.Value.ToString(),
             status.OutputBucket!,cancellationToken);
 
         var jobResult = submission.JobType switch
