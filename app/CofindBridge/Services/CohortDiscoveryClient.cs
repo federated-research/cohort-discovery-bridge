@@ -11,7 +11,6 @@ namespace CofindBridge.Services;
 public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
 {
     private readonly HttpClient _httpClient;
-    private readonly BridgeOptions _options;
     private readonly ILogger<CohortDiscoveryClient> _logger;
 
     public CohortDiscoveryClient(
@@ -20,39 +19,22 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
         ILogger<CohortDiscoveryClient> logger)
     {
         _httpClient = httpClient;
-        _options = options.Value;
         _logger = logger;
 
-        _httpClient.BaseAddress = new Uri(_options.CohortDiscoveryBaseUrl.TrimEnd('/') + "/");
+        _httpClient.BaseAddress = new Uri(options.Value.CohortDiscoveryBaseUrl.TrimEnd('/') + "/");
     }
 
-    private BridgeCollectionOptions GetCollection(string collectionId)
-    {
-        return _options.Collections.FirstOrDefault(
-                   c => string.Equals(
-                       c.CollectionId,
-                       collectionId,
-                       StringComparison.OrdinalIgnoreCase))
-               ?? throw new InvalidOperationException(
-                   $"No configuration found for collection {collectionId}.");
-    }
-    
-    private HttpRequestMessage CreateRequest(
+    private static HttpRequestMessage CreateRequest(
         HttpMethod method,
         string path,
-        string collectionId)
+        string taskApiClientId,
+        string taskApiClientSecret)
     {
-        var collection = GetCollection(collectionId);
-
-        var credentials = Convert.ToBase64String(
-            Encoding.UTF8.GetBytes(
-                $"{collection.Username}:{collection.Password}"));
+        var basicAuthCredentials = Convert.ToBase64String(
+            Encoding.UTF8.GetBytes($"{taskApiClientId}:{taskApiClientSecret}"));
 
         var request = new HttpRequestMessage(method, path);
-        // Currently using Basic Auth
-        // Todo: Match the authentication in the Cohort Discovery Tool
-        request.Headers.Authorization =
-            new AuthenticationHeaderValue("Basic", credentials);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Basic", basicAuthCredentials);
 
         return request;
     }
@@ -60,23 +42,33 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
 
     public Task<AvailabilityJob?> FetchPendingAvailabilityJobAsync(
         string collectionId,
+        string taskApiClientId,
+        string taskApiClientSecret,
         CancellationToken cancellationToken)
         => FetchPendingJobAsync<AvailabilityJob>(
             collectionId,
             ".a",
+            taskApiClientId,
+            taskApiClientSecret,
             cancellationToken);
 
     public Task<CollectionAnalysisJob?> FetchPendingDistributionJobAsync(
         string collectionId,
+        string taskApiClientId,
+        string taskApiClientSecret,
         CancellationToken cancellationToken)
         => FetchPendingJobAsync<CollectionAnalysisJob>(
             collectionId,
             ".b",
+            taskApiClientId,
+            taskApiClientSecret,
             cancellationToken);
 
     private async Task<TJob?> FetchPendingJobAsync<TJob>(
         string collectionId,
         string queueSuffix,
+        string taskApiClientId,
+        string taskApiClientSecret,
         CancellationToken cancellationToken)
         where TJob : TaskApiBaseResponse
     {
@@ -89,10 +81,7 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
             queueSuffix,
             typeof(TJob).Name);
 
-        using var request = CreateRequest(
-            HttpMethod.Get,
-            path,
-            collectionId);
+        using var request = CreateRequest(HttpMethod.Get, path, taskApiClientId, taskApiClientSecret);
 
         using var response = await _httpClient.SendAsync(
             request,
@@ -162,18 +151,18 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
     public async Task SubmitResultAsync(
         string jobId,
         string collectionId,
-        string queueSuffix,
+        string taskApiClientId,
+        string taskApiClientSecret,
         JobResult result,
         CancellationToken cancellationToken)
     {
+        // The result URL takes the plain collection id, with no .a/.b queue suffix:
+        // Cohort Discovery's receiveResult compares it to the collection's pid and returns 404 otherwise.
         var path =
             $"task/result/{Uri.EscapeDataString(jobId)}/" +
-            $"{Uri.EscapeDataString(collectionId + queueSuffix)}";
+            $"{Uri.EscapeDataString(collectionId)}";
 
-        using var request = CreateRequest(
-            HttpMethod.Post,
-            path,
-            collectionId);
+        using var request = CreateRequest(HttpMethod.Post, path, taskApiClientId, taskApiClientSecret);
 
         request.Content = new StringContent(
             JsonSerializer.Serialize(result),
@@ -189,6 +178,6 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
         _logger.LogInformation(
             "Result submitted for job {JobId}, collection {CollectionId}",
             jobId,
-            collectionId + queueSuffix);
+            collectionId);
     }
 }

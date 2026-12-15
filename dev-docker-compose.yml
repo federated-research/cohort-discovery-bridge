@@ -5,6 +5,25 @@
 name: relay-demo
 
 services:
+  # Bridge's database
+  bridge_db:
+    image: postgres:16
+    restart: always
+    ports:
+      - 5433:5432
+    networks:
+      - parent
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: cofind_bridge
+    volumes:
+      - bridge_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready -U postgres
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   # Relay
   relay_db:
     image: postgres:16
@@ -76,3 +95,6 @@ networks:
   subnode1:
   subnode2:
   parent:
+
+volumes:
+  bridge_db_data:
