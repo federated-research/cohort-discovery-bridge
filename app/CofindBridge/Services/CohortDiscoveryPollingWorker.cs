@@ -88,35 +88,50 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
             if (_runningLoops.ContainsKey(collection.CollectionId)) continue;
 
             CancellationTokenSource cts = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            Task task = PollCollectionAsync(collection.CollectionId, collection.TreName, collection.TaskApiClientId, collection.TaskApiClientSecret, cts.Token);
+            Task task = PollCollectionAsync(collection, cts.Token);
             _runningLoops[collection.CollectionId] = (cts, task);
 
             _logger.LogInformation("Started polling loop for collection {CollectionId} (TRE {TreName})", collection.CollectionId, collection.TreName);
         }
     }
 
-    private async Task PollCollectionAsync(string collectionId, string treName, string taskApiClientId, string taskApiClientSecret, CancellationToken stoppingToken)
+    private async Task PollCollectionAsync(
+        PollingTarget collection,
+        CancellationToken stoppingToken)
     {
-        _logger.LogInformation("Polling for Collection: {CollectionId}", collectionId);
+        _logger.LogInformation(
+            "Polling for Collection: {CollectionId}",
+            collection.CollectionId);
 
         while (!stoppingToken.IsCancellationRequested)
         {
             try
             {
-                var job = await _client.FetchPendingTaskAsync(
-                    collectionId,
-                    taskApiClientId,
-                    taskApiClientSecret,
+                var distributionJob = await _client.FetchPendingDistributionJobAsync(
+                    collection.CollectionId,
+                    collection.TaskApiClientId,
+                    collection.TaskApiClientSecret,
                     stoppingToken);
 
-                if (job is not null)
+                if (distributionJob is not null)
                 {
-                    await ProcessJobAsync(
-                        collectionId,
-                        treName,
-                        taskApiClientId,
-                        taskApiClientSecret,
-                        job,
+                    await ProcessDistributionJobAsync(
+                        collection,
+                        distributionJob,
+                        stoppingToken);
+                }
+
+                var availabilityJob = await _client.FetchPendingAvailabilityJobAsync(
+                    collection.CollectionId,
+                    collection.TaskApiClientId,
+                    collection.TaskApiClientSecret,
+                    stoppingToken);
+
+                if (availabilityJob is not null)
+                {
+                    await ProcessAvailabilityJobAsync(
+                        collection,
+                        availabilityJob,
                         stoppingToken);
                 }
             }
@@ -130,7 +145,7 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
                 _logger.LogError(
                     ex,
                     "Error polling or processing collection {CollectionId}",
-                    collectionId);
+                    collection.CollectionId);
             }
 
             try
@@ -149,34 +164,34 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
 
         _logger.LogInformation(
             "Polling stopped for collection {CollectionId}",
-            collectionId);
+            collection.CollectionId);
     }
 
-    private async Task ProcessJobAsync(
-        string collectionId,
-        string treName,
-        string taskApiClientId,
-        string taskApiClientSecret,
+    private async Task ProcessAvailabilityJobAsync(
+        PollingTarget collection,
         AvailabilityJob job,
         CancellationToken cancellationToken)
     {
         _logger.LogInformation(
             "Processing availability job {Uuid} for collection {CollectionId}",
             job.Uuid,
-            collectionId);
+            collection.CollectionId);
 
-        // Submit the availability task to TES API.
-        var tesTaskId = await _tesSubmissionService.SubmitAvailabilityTaskAsync(job, _options.Project,
-            treName, cancellationToken);
+        // Submit the availability job to 5STES.
+        var tesTaskId = await _tesSubmissionService.SubmitAvailabilityTaskAsync(
+            job,
+            _options.Project,
+            collection.TreName,
+            cancellationToken);
 
         _logger.LogInformation(
-            "Availability job {Uuid} submitted to TES API as task {TaskId}",
+            "Availability job {Uuid} submitted to 5STES as submission {SubmissionId}",
             job.Uuid,
             tesTaskId);
         // Get the child submission ID
         var childSubmissionId = await _tesSubmissionService.GetChildSubmissionIdAsync(
             int.Parse(tesTaskId),
-            treName,
+            collection.TreName,
             cancellationToken);
 
         // Wait for the submission to complete.
@@ -220,28 +235,125 @@ public sealed class CohortDiscoveryPollingWorker : BackgroundService
                      ?? throw new InvalidOperationException(
                          $"Could not deserialize queryResult for TES submission {childSubmissionId}.");
 
-        // Create the JobResult
+        // Create the result for the upstream job.
         var jobResult = new JobResult
         {
             Status = "ok",
             ProtocolVersion = job.ProtocolVersion,
-            CollectionId = collectionId,
+            CollectionId = collection.CollectionId,
             Uuid = job.Uuid,
             Results = result
         };
 
-        // Submit the result back to the Task API.
+        // Submit the result back to the upstream API.
         await _client.SubmitResultAsync(
             job.Uuid,
-            collectionId,
-            taskApiClientId,
-            taskApiClientSecret,
+            collection.CollectionId,
+            collection.TaskApiClientId,
+            collection.TaskApiClientSecret,
             jobResult,
             cancellationToken);
 
         _logger.LogInformation(
             "Successfully submitted result for availability job {Uuid} to collection {CollectionId}",
             job.Uuid,
-            collectionId);
+            collection.CollectionId);
+    }
+
+    private async Task ProcessDistributionJobAsync(
+        PollingTarget collection,
+        CollectionAnalysisJob job,
+        CancellationToken cancellationToken)
+    {
+        _logger.LogInformation(
+            "Processing distribution job {Uuid} for collection {CollectionId}",
+            job.Uuid,
+            collection.CollectionId);
+
+        var tesTaskId = await _tesSubmissionService.SubmitDistributionTaskAsync(
+            job,
+            _options.Project,
+            collection.TreName,
+            cancellationToken);
+
+        var childSubmissionId = await _tesSubmissionService.GetChildSubmissionIdAsync(
+            int.Parse(tesTaskId),
+            collection.TreName,
+            cancellationToken);
+
+        using var submission = await _tesSubmissionService.WaitForCompletionAsync(
+            childSubmissionId,
+            cancellationToken);
+
+        var outputBucket = submission.RootElement
+            .GetProperty("project")
+            .GetProperty("outputBucket")
+            .GetString();
+
+        if (string.IsNullOrWhiteSpace(outputBucket))
+        {
+            throw new InvalidOperationException(
+                $"No output bucket found for TES submission {childSubmissionId}.");
+        }
+
+        using var output = await _tesSubmissionService.DownloadResultsFromS3Async(
+            childSubmissionId.ToString(),
+            outputBucket,
+            cancellationToken);
+
+        var outputResult = ParseDistributionOutput(output, childSubmissionId);
+
+        var jobResult = new JobResult
+        {
+            Status = outputResult.Status,
+            CollectionId = collection.CollectionId,
+            Uuid = job.Uuid,
+            Results = outputResult.Results,
+            Message = outputResult.Message
+        };
+
+        await _client.SubmitResultAsync(
+            job.Uuid,
+            collection.CollectionId,
+            collection.TaskApiClientId,
+            collection.TaskApiClientSecret,
+            jobResult,
+            cancellationToken);
+
+        _logger.LogInformation(
+            "Successfully submitted result for distribution job {Uuid} to collection {CollectionId}",
+            job.Uuid,
+            collection.CollectionId);
+    }
+
+    private static JobResult ParseDistributionOutput(
+        JsonDocument output,
+        int childSubmissionId)
+    {
+        if (!output.RootElement.TryGetProperty("queryResult", out _))
+        {
+            throw new InvalidOperationException(
+                $"TES output for submission {childSubmissionId} does not contain queryResult.");
+        }
+
+        var outputResult = JsonSerializer.Deserialize<JobResult>(
+                               output.RootElement.GetRawText(),
+                               new JsonSerializerOptions(JsonSerializerDefaults.Web))
+                           ?? throw new InvalidOperationException(
+                               $"Could not deserialize distribution output for TES submission {childSubmissionId}.");
+
+        foreach (var file in outputResult.Results.Files)
+        {
+            if (string.IsNullOrWhiteSpace(file.FileData))
+            {
+                throw new InvalidOperationException(
+                    $"Distribution output for TES submission {childSubmissionId} " +
+                    $"contains an empty file named '{file.FileName}'.");
+            }
+
+            file.WithData(file.FileData);
+        }
+
+        return outputResult;
     }
 }

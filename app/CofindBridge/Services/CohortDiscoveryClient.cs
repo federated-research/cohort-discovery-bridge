@@ -40,18 +40,46 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
     }
 
 
-    public async Task<AvailabilityJob?> FetchPendingTaskAsync(
+    public Task<AvailabilityJob?> FetchPendingAvailabilityJobAsync(
         string collectionId,
         string taskApiClientId,
         string taskApiClientSecret,
         CancellationToken cancellationToken)
+        => FetchPendingJobAsync<AvailabilityJob>(
+            collectionId,
+            ".a",
+            taskApiClientId,
+            taskApiClientSecret,
+            cancellationToken);
+
+    public Task<CollectionAnalysisJob?> FetchPendingDistributionJobAsync(
+        string collectionId,
+        string taskApiClientId,
+        string taskApiClientSecret,
+        CancellationToken cancellationToken)
+        => FetchPendingJobAsync<CollectionAnalysisJob>(
+            collectionId,
+            ".b",
+            taskApiClientId,
+            taskApiClientSecret,
+            cancellationToken);
+
+    private async Task<TJob?> FetchPendingJobAsync<TJob>(
+        string collectionId,
+        string queueSuffix,
+        string taskApiClientId,
+        string taskApiClientSecret,
+        CancellationToken cancellationToken)
+        where TJob : TaskApiBaseResponse
     {
         var path =
-            $"task/nextjob/{Uri.EscapeDataString(collectionId)}";
+            $"task/nextjob/{Uri.EscapeDataString(collectionId)}{queueSuffix}";
 
         _logger.LogInformation(
-            "Polling for availability jobs. Collection: {CollectionId}",
-            collectionId);
+            "Polling queue {CollectionId}{QueueSuffix} for {JobType} jobs",
+            collectionId,
+            queueSuffix,
+            typeof(TJob).Name);
 
         using var request = CreateRequest(HttpMethod.Get, path, taskApiClientId, taskApiClientSecret);
 
@@ -62,7 +90,8 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
         if (response.StatusCode == HttpStatusCode.NoContent)
         {
             _logger.LogInformation(
-                "Task API returned no pending jobs for collection {CollectionId}",
+                "Task API returned no pending {JobType} jobs for collection {CollectionId}",
+                typeof(TJob).Name,
                 collectionId);
 
             return null;
@@ -92,7 +121,7 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
             collectionId,
             responseBody);
 
-        var job = JsonSerializer.Deserialize<AvailabilityJob>(
+        var job = JsonSerializer.Deserialize<TJob>(
             responseBody,
             new JsonSerializerOptions
             {
@@ -102,14 +131,16 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
         if (job is null)
         {
             _logger.LogWarning(
-                "Could not deserialize availability job for collection {CollectionId}",
+                "Could not deserialize {JobType} job for collection {CollectionId}",
+                typeof(TJob).Name,
                 collectionId);
 
             return null;
         }
 
         _logger.LogInformation(
-            "Successfully received job {TaskId} from collection {CollectionId}",
+            "Successfully received {JobType} job {JobId} from collection {CollectionId}",
+            typeof(TJob).Name,
             job.Uuid,
             collectionId);
 
@@ -118,15 +149,17 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
 
 
     public async Task SubmitResultAsync(
-        string taskId,
+        string jobId,
         string collectionId,
         string taskApiClientId,
         string taskApiClientSecret,
         JobResult result,
         CancellationToken cancellationToken)
     {
+        // The result URL takes the plain collection id, with no .a/.b queue suffix:
+        // Cohort Discovery's receiveResult compares it to the collection's pid and returns 404 otherwise.
         var path =
-            $"task/result/{Uri.EscapeDataString(taskId)}/" +
+            $"task/result/{Uri.EscapeDataString(jobId)}/" +
             $"{Uri.EscapeDataString(collectionId)}";
 
         using var request = CreateRequest(HttpMethod.Post, path, taskApiClientId, taskApiClientSecret);
@@ -143,8 +176,8 @@ public sealed class CohortDiscoveryClient : ICohortDiscoveryClient
         response.EnsureSuccessStatusCode();
 
         _logger.LogInformation(
-            "Result submitted for task {TaskId}, collection {CollectionId}",
-            taskId,
+            "Result submitted for job {JobId}, collection {CollectionId}",
+            jobId,
             collectionId);
     }
 }

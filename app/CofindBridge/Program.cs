@@ -13,6 +13,9 @@ builder.Services
     .Validate(
         options => !string.IsNullOrWhiteSpace(options.CohortDiscoveryBaseUrl),
         "CohortDiscoveryBaseUrl must be configured.")
+    .Validate(
+        options => !string.IsNullOrWhiteSpace(options.Project),
+        "Project must be configured.")
     .ValidateOnStart();
 
 builder.Services.Configure<TesOptions>(
